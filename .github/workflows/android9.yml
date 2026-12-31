@@ -1,0 +1,82 @@
+
+name: Build Android 9 APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    env:
+      POCKETNT_REQUIRE_ARM64EC: 1
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Extract source code
+        run: |
+          unzip -q PocketNT-0.5.5-Android9-experimental.zip -d /tmp/pocketnt
+          SOURCE=$(find /tmp/pocketnt -type f -path '*/scripts/build_apk.sh' -print -quit)
+          test -n "$SOURCE"
+          cp -a "$(dirname "$(dirname "$SOURCE")")/." "$GITHUB_WORKSPACE/"
+          
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake zip unzip
+
+          pip install --break-system-packages ziglang==0.17.0 || pip install --break-system-packages ziglang
+
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig
+          sudo chmod +x /usr/local/bin/zig
+          zig version
+
+      - name: Install LLVM MinGW
+        run: |
+          curl -fLsS -o /tmp/llvm-mingw.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz
+          echo "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be  /tmp/llvm-mingw.tar.xz" | sha256sum -c -
+          sudo mkdir -p /opt/llvm-mingw
+          sudo tar -xJf /tmp/llvm-mingw.tar.xz -C /opt/llvm-mingw --strip-components=1
+          echo "/opt/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+      - name: Install Android SDK and NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "build-tools;36.0.0" "platforms;android-36"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+
+      - name: Create signing key
+        run: |
+          mkdir -p ~/.android
+          keytool -genkeypair \
+            -keystore ~/.android/debug.keystore \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug"
+
+      - name: Build APK
+        run: |
+          chmod +x scripts/*.sh scripts/*.py
+          ./scripts/build_apk.sh
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketNT-Android9
+          path: build-apk/PocketNT.apk
+          if-no-files-found: error
